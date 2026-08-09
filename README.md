@@ -64,8 +64,9 @@ NanoGraphRAG/
 ## 🧪 开发与测试
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,notebook]"
 pytest
+jupyter notebook notebooks
 ```
 
 ## 🚧 Roadmap
