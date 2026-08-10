@@ -1,94 +1,189 @@
-# Architecture
+# 🧱 NanoGraphRAG 架构说明
 
-NanoGraphRAG keeps the Graph RAG path explicit:
+本文说明项目的模块边界、依赖方向、运行拓扑和一致性要求。Graph RAG 算法原理与构建过程见
+[Graph RAG 设计说明](graphrag-design.md)。
 
-```text
-Search -> clean CSV -> Document -> TextChunk -> ExtractionResult
-       -> GraphStore -> GraphContext -> Answer
+## 1. 架构目标
+
+- **透明**：索引、检索和生成步骤可以分别观察与验证。
+- **轻量**：学习和本地演示不要求外部图数据库或任务平台。
+- **可替换**：数据源、模型、图存储和检索策略通过稳定契约连接。
+- **可恢复**：局部失败不会破坏上一版完整图谱。
+- **可测试**：业务规则不依赖网络、数据库或 Web 框架即可验证。
+
+## 2. 逻辑架构
+
+```mermaid
+flowchart TB
+    Interface[应用接口]
+    Orchestration[用例编排]
+
+    subgraph Domain[Graph RAG 核心]
+        Collection[数据采集]
+        Ingestion[数据摄取]
+        Extraction[知识抽取]
+        Storage[图存储]
+        Retrieval[图检索]
+        Generation[答案生成]
+    end
+
+    subgraph Adapters[外部适配]
+        Content[搜索与内容来源]
+        Models[模型服务]
+        Graphs[本地图与图数据库]
+        Runtime[队列与容器运行环境]
+    end
+
+    Interface --> Orchestration
+    Orchestration --> Collection
+    Orchestration --> Ingestion
+    Orchestration --> Extraction
+    Orchestration --> Storage
+    Orchestration --> Retrieval
+    Orchestration --> Generation
+    Collection --> Content
+    Extraction --> Models
+    Generation --> Models
+    Storage --> Graphs
+    Orchestration --> Runtime
 ```
 
-## Module boundaries
+依赖从应用入口指向用例和稳定契约，外部服务位于边界。核心规则不主动读取进程环境，也不直接
+绑定某个数据库、模型提供商或界面框架。
 
-| Module | Responsibility | External I/O |
+## 3. 模块边界
+
+| 图标 | 模块 | 输入 | 输出 | 责任边界 |
+|---:|---|---|---|---|
+| 📥 | 数据采集 | 查询词或候选地址 | 带状态和来源的数据集 | 只处理获取、清洗与去重 |
+| ✂️ | 数据摄取 | 本地文本或结构化数据集 | 有顺序、可追踪的文本块 | 只处理输入校验与确定性分块 |
+| 🧩 | 知识抽取 | 文本块和领域本体 | 通过校验的实体关系片段 | 不决定图如何保存或检索 |
+| 🕸️ | 图存储 | 实体关系片段或图查询 | 持久化图或有限邻域 | 保证关系完整性、幂等与查询上限 |
+| 🔎 | 图检索 | 问题和检索限制 | 种子实体与证据子图 | 不修改图，也不生成答案 |
+| 💬 | 答案生成 | 问题和证据子图 | 回答、来源与实际上下文 | 不补造证据，不扩大检索范围 |
+| 🖥️ | 应用接口 | 用户命令或 HTTP 请求 | 可读结果和稳定错误 | 只校验传输数据并触发用例 |
+| ⚙️ | 运行支撑 | 配置与任务 | 健康状态和可恢复执行 | 不承载 Graph RAG 领域规则 |
+
+模块之间只交换领域数据和明确错误。这样可以单独测试每个阶段，也能在不改变上下游的情况下
+替换某个模块。
+
+## 4. 用例编排
+
+系统包含三个主要用例：
+
+| 用例 | 模块顺序 | 完成条件 |
 |---|---|---|
-| `collection.py` | Search, fetch, deduplicate, export CSV | SerpAPI, web pages, YouTube |
-| `ingestion/` | Validate CSV/text input and split documents | Local files |
-| `extraction/` | Build prompts and validate model JSON | `CompletionClient` only |
-| `graph/` | Upsert and retrieve graph data | Memory, JSON, or Neo4j |
-| `rag/` | Resolve seed entities and generate grounded answers | Graph store and LLM ports |
-| `pipeline.py` | Orchestrate modules and define batch failure rules | No direct external I/O |
-| `application.py` | Select concrete adapters from configuration | Adapter construction |
-| `cli.py` | Parse arguments and present results | Terminal |
-| `web/` | Map HTTP and RQ transports to existing use cases | FastAPI, Valkey/RQ |
-| `frontend/` | Render question, graph, readiness, and build states | Same-origin HTTP only |
-| `docker/`, `compose.yaml` | Package and connect four least-privilege services | Docker runtime |
+| 数据采集 | 数据采集 | 得到包含正文、来源和状态的标准数据集 |
+| 图谱构建 | 数据摄取 → 知识抽取 → 图存储 | 至少存在一个有效实体，并原子发布完整图谱 |
+| 图谱问答 | 图检索 → 答案生成 | 返回答案、来源和本次实际使用的证据子图 |
 
-Business modules depend on small `Protocol` contracts. Concrete HTTP, database, and
-queue clients are created only in `application.py`, `cli.py`, or `web/dependencies.py`.
+用例编排只负责阶段顺序、失败策略和资源生命周期。实体身份、关系完整性、遍历上限等规则属于
+对应核心模块，不能散落在界面或任务代码中。
 
-## Domain invariants
+## 5. 数据与依赖方向
 
-- A `Document` and `TextChunk` cannot contain empty text.
-- Document, chunk, entity, and relationship IDs are deterministic.
-- Entity identity is the normalized, case-insensitive name, matching the notebooks.
-- A relationship cannot be created unless both endpoint entities exist.
-- Graph writes are idempotent; richer descriptions and new metadata are merged.
-- Provenance URLs are accumulated and de-duplicated when entities merge.
-- Retrieval is bounded by seed count, depth, and context entity count.
-- Answer generation receives the exact `GraphContext` returned to the caller.
+```text
+来源内容
+  -> 标准文档
+  -> 可追踪文本块
+  -> 实体关系片段
+  -> 已发布知识图谱
+  -> 查询证据子图
+  -> 答案与来源
+```
 
-## Failure semantics
+关键不变量：
 
-Collection records a status per URL so one failed page does not discard the batch.
-CSV loading includes only successful, non-empty, de-duplicated rows.
+- 文档和文本块正文非空，标识可重复生成。
+- 实体名称先规范化；重复构建不会产生重复实体。
+- 每条关系的起点和终点都必须存在。
+- 图写入以完整片段或完整快照为原子边界。
+- 检索受种子数量、遍历深度和上下文规模限制。
+- 答案返回的来源与模型看到的证据来自同一子图。
 
-Graph construction extracts every chunk before writing. With the default partial
-mode, successful chunks are committed and failures are returned in `BuildReport`.
-If all chunks fail, strict mode is enabled, or extraction succeeds without any
-entities, no graph fragment is written and a specific exception is raised.
+## 6. Web 与容器运行拓扑
 
-## Web request boundaries
+```mermaid
+flowchart LR
+    Browser[浏览器] --> Gateway[Web 入口]
+    Gateway --> API[HTTP API]
+    API --> QA[同步问答用例]
+    API --> Queue[(任务队列)]
+    Queue --> Worker[异步构图任务]
+    QA --> Graph[(已发布图谱)]
+    Worker --> Graph
+    Dataset[(固定输入数据集)] --> Worker
+```
 
-Nginx is the only published service. It serves immutable Vite assets and proxies
-same-origin `/api/` requests to one Uvicorn process. FastAPI validates strict
-Pydantic schemas, attaches a request ID, and maps expected failures to a stable
-error envelope. Synchronous question answering runs through a bounded AnyIO thread
-bridge; capacity exhaustion fails immediately rather than creating an unbounded queue.
+Web 入口是默认对外端口，内部 API、任务队列和 worker 不需要直接暴露。问答是短请求，直接读取
+已发布图谱；构图可能耗时较长，通过异步任务执行，并限制同一时间只有一个发布任务。
 
-Graph builds are fixed RQ jobs, never user-selected functions or paths. The API
-acquires an owner-token Valkey lock before enqueueing. One worker listens only to
-`graph-build` with `JSONSerializer`; terminal status releases only the matching lock.
-If the worker dies, the lock TTL provides eventual recovery.
+### 运行状态
 
-For JSON, the worker builds an unpredictable same-directory staging graph, validates
-it, flushes it, and publishes with `os.replace`. A failed build deletes staging and
-preserves the previous target bytes. API requests create a fresh store so a published
-snapshot becomes visible without restarting the process. Neo4j retains transactional
-upsert semantics. The Web stack rejects `memory` because API and worker are separate
-processes.
+- **存活**表示进程仍能响应，不代表外部依赖已经可用。
+- **就绪**表示完成当前用例所需的配置、图谱和队列均可访问。
+- **构图状态**至少区分排队、运行、成功和失败，并提供安全的失败摘要。
+- **请求标识**贯穿错误响应和日志，方便定位一次调用。
 
-The committed `frontend/openapi.json` must equal FastAPI's generated schema.
-`openapi-typescript` derives frontend declarations, while the runtime client still
-validates untrusted JSON before returning typed values.
+## 7. 一致性与失败边界
 
-## Storage choices
+### 构图
 
-`memory` is intended for tests and one-process experiments. `json` is the default
-and persists an atomically replaced, versioned local graph without infrastructure.
-`neo4j` uses parameterized Cypher and a single transaction per extracted fragment;
-the driver is an optional dependency and is imported lazily.
+单个来源或文本块可以独立失败；成功片段是否保留由构建模式决定。以下情况必须阻止发布：
 
-JSON storage is not a concurrent database. Use Neo4j when multiple processes write
-the graph, the dataset is large, or operational querying and indexing are required.
+- 所有文本块均抽取失败。
+- 抽取完成但没有任何有效实体。
+- 关系端点不完整或最终图校验失败。
+- 持久化或发布过程失败。
 
-## Notebook relationship
+本地图采用完整快照发布，因此读取方只能看到旧版本或新版本。图数据库采用事务更新，因此一次
+片段要么全部成功，要么全部失败。
 
-The notebooks remain executable learning artifacts. Their reusable behavior is now
-represented by production modules:
+### 查询
 
-- `scrape_info.ipynb` maps to `collection.py` and `CsvDocumentLoader`.
-- `graphrag_ai_copyright.ipynb` supplies the ontology, GLM model roles, structured
-  extraction constraints, empty-graph checks, and grounded query behavior.
+查询始终读取已发布状态。找不到种子实体或证据子图为空时，返回确定的“信息不足”结果，
+不调用回答模型。达到检索上限时保留截断状态，避免把不完整上下文误认为全量结果。
 
-Notebook-specific community visualization remains an experiment. The package's
-default retrieval path performs bounded subgraph retrieval and can use JSON or Neo4j.
+### 外部服务
+
+网络超时、限流和临时服务错误可以有限重试；无效凭据、无效请求和数据校验错误应立即失败。
+所有重试都需要次数上限和退避策略，避免放大故障或产生不可控费用。
+
+## 8. 存储选择
+
+| 方案 | 适用场景 | 主要限制 |
+|---|---|---|
+| 内存图 | 单元测试、短时实验 | 进程结束后数据消失，不适合多进程 |
+| JSON 图 | 学习、演示、小型本地数据 | 不适合并发写入、大图索引和复杂运维查询 |
+| Neo4j | 较大图谱、并发访问、图查询分析 | 需要独立服务、凭据和运维成本 |
+
+从 JSON 开始最容易观察数据和理解流程。当图规模、并发或运维查询成为真实瓶颈时，再迁移到图数据库。
+
+## 9. 配置边界
+
+配置在应用启动时统一读取和校验，再以显式参数传入所属模块。优先级为：进程环境变量高于本地
+配置文件。业务执行期间不应隐式重新读取配置，避免同一进程出现不一致行为。
+
+配置按责任分组：
+
+- 模型连接、模型角色与超时重试。
+- 分块大小、重叠和抽取限制。
+- 图存储类型及其连接信息。
+- 检索种子、深度和上下文上限。
+- Web 端口、任务输入、并发和任务超时。
+- 数据采集的查询、数量和外部凭据。
+
+密钥不得写入仓库、Notebook 输出、测试数据、日志或错误响应。
+
+## 10. 扩展规则
+
+新增能力应遵循以下顺序：
+
+1. 明确输入、输出、错误和资源生命周期。
+2. 为新契约增加独立测试和完整流程回归测试。
+3. 在所属模块内部实现能力，不让配置或外部 SDK 进入其他模块。
+4. 通过应用编排选择新实现，保持原有默认行为兼容。
+5. 更新配置模板、运行文档和质量检查。
+
+常见扩展包括新的内容来源、领域本体、模型服务、图存储、混合检索和答案评估。具体原则见
+[扩展指南](extending.md)，测试策略见 [测试指南](testing.md)。

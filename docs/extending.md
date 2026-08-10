@@ -1,106 +1,121 @@
-# Extending NanoGraphRAG
+# 🧩 NanoGraphRAG 扩展指南
 
-Extensions implement a small protocol and are passed to a pipeline. No registry,
-global setting, or framework subclass is required.
+项目通过稳定的数据契约连接模块。扩展的基本原则是：先定义外部可观察行为和测试，再增加新的
+适配能力，最后由应用配置选择它。已有模块不需要了解新实现的内部细节。
 
-## Add a loader
+## 1. 扩展地图
 
-```python
-from nanographrag.models import Document
+| 扩展方向 | 新能力 | 必须保持的契约 |
+|---|---|---|
+| 数据来源 | 数据库、对象存储、内部 API 或其他内容平台 | 输出正文非空、来源稳定的文档 |
+| 领域本体 | 新实体类型、关系类型和抽取规则 | 提示约束与结果校验使用同一本体 |
+| 模型服务 | 本地模型或其他兼容服务 | 超时、错误分类、结构化输出和有限重试 |
+| 图存储 | 其他图数据库或远程图服务 | 原子写入、幂等合并、关系完整性和有界检索 |
+| 检索策略 | 全文、向量、重排或社区检索 | 返回大小受控、来源完整的证据子图 |
+| 答案策略 | 模板回答、多轮问答或答案评估 | 空证据拒答，答案来源与上下文一致 |
+| 应用接口 | 新 API、批处理或消息消费入口 | 严格输入、稳定错误和资源正确释放 |
+| 前端体验 | 新视图、筛选、可视化或任务控制 | 只使用公开 API，不复制服务端业务规则 |
 
+## 2. 标准扩展流程
 
-class ApiLoader:
-    def load(self) -> list[Document]:
-        records = fetch_records()
-        return [
-            Document(text=record["body"], metadata={"url": record["url"]})
-            for record in records
-        ]
-```
+1. 写清输入、输出、错误类型、超时和资源生命周期。
+2. 添加契约测试，覆盖正常结果、空结果、非法输入和外部失败。
+3. 实现最小适配能力，不改变已有默认行为。
+4. 在应用边界增加配置选择，并对配置做启动时校验。
+5. 添加至少一个跨模块回归测试，证明新能力能够完成目标用例。
+6. 更新配置模板、运行说明和兼容性说明。
+7. 运行单元、集成、端到端、类型和静态检查。
 
-Pass it as `loader=` to `GraphBuildPipeline`. A loader should validate its source,
-return stable metadata, skip unusable records, and never call an LLM.
+## 3. 扩展数据来源
 
-## Change the ontology or prompt
+新的数据来源只需要产生标准文档。每个文档至少包含正文和可追踪来源，建议同时提供标题、时间和
+来源类型。数据加载阶段负责清洗和校验，不调用模型，也不写图。
 
-```python
-from nanographrag.extraction import LLMKnowledgeExtractor, Ontology
+测试重点：
 
-ontology = Ontology(
-    entity_types=("产品", "公司"),
-    relationship_types=("生产", "收购"),
-)
-extractor = LLMKnowledgeExtractor(client, ontology=ontology)
-```
+- 空记录、重复记录和字段缺失。
+- 输入顺序变化时输出仍然稳定。
+- 单条记录失败不会意外丢失其他有效记录。
+- 来源信息在分块后仍然完整。
 
-`build_extraction_prompt()` is centralized in `extraction/prompts.py`. Keep prompt
-labels and `Ontology` labels synchronized; the extractor rejects unknown labels
-before they reach storage.
+## 4. 扩展领域本体
 
-## Replace the model provider
+本体是允许出现的实体类型和关系类型集合。修改本体时，同时更新抽取提示和结果校验，避免模型
+可以输出某个类型而系统随后拒绝它，或系统接受提示中从未定义的类型。
 
-Implement the `CompletionClient` method:
+本体设计建议：
 
-```python
-class LocalClient:
-    def complete(
-        self,
-        prompt: str,
-        *,
-        system: str | None = None,
-        json_mode: bool = False,
-        thinking: str | None = None,
-    ) -> str:
-        return local_model.generate(system=system, prompt=prompt, json=json_mode)
-```
+- 类型名称清晰、互斥且数量适中。
+- 关系使用方向明确的动词，避免“相关”这类过宽类型。
+- 用领域样例覆盖每种实体和关系。
+- 保留未知类型、缺失端点和数量超限测试。
 
-Extraction and query models are separate objects, so a fast structured-output model
-can be used for extraction and a stronger model for final answer generation.
+## 5. 替换模型服务
 
-## Add a graph backend
+模型适配只接收提示、系统约束和结构化输出选项，并返回文本结果。它负责传输、鉴权、超时、
+有限重试和错误分类，不负责解释领域实体或修改图数据。
 
-Implement `GraphStore` from `graph/store.py`: `write`, `get_entity`,
-`find_entities`, `neighborhood`, `stats`, `clear`, and `close`. Required behavior:
+抽取模型和回答模型应保持独立配置：前者重视结构化输出、速度和成本，后者重视证据遵循与回答
+质量。切换模型时先用固定小样本验证请求格式和输出契约，再执行真实集成测试。
 
-1. Treat a fragment write atomically.
-2. Preserve deterministic IDs and reject missing relationship endpoints.
-3. Parameterize all database queries.
-4. Enforce retrieval limits before returning `GraphContext`.
-5. Add contract tests modeled on `tests/unit/test_graph_store.py`.
+测试重点：
 
-Add backend construction to `application.create_graph_store`; business modules do
-not need to change.
+- 请求参数和鉴权头正确，但测试中不使用真实密钥。
+- 限流、网络中断和服务端临时错误按策略重试。
+- 无效凭据、无效请求和解析错误立即失败。
+- 日志和错误信息不包含密钥、完整提示或敏感来源。
 
-## Replace retrieval or generation
+## 6. 增加图存储
 
-`QuestionAnsweringPipeline` accepts any object with `retrieve(question)` and any
-object with `generate(question, context)`. This supports vector-plus-graph retrieval,
-community summaries, reranking, answer citations, or deterministic evaluation while
-keeping storage and ingestion unchanged.
+新的图存储必须支持写入图数据片段、查找实体、读取有限邻域、查看统计和释放资源。
 
-## Add configuration
+必须满足：
 
-Define and parse a typed field in `config.py`, document it in `.env.example`, and
-pass it from the CLI or application factory into the owning module. Avoid reading
-environment variables inside business logic; this is what makes unit tests isolated.
+1. 一次图数据片段写入具有原子性。
+2. 稳定标识和重复构建保持幂等。
+3. 缺少关系端点时拒绝写入。
+4. 数据库查询参数化，不拼接用户输入。
+5. 深度和数量限制在返回前生效。
+6. 失败写入不破坏上一版一致状态。
 
-## Extend the Web API
+建议用同一组存储契约测试验证所有后端，使调用方无需根据后端改变业务逻辑。
 
-Keep transport changes in `nanographrag.web`:
+## 7. 扩展检索与生成
 
-1. Add a strict request/response model in `schemas.py`.
-2. Put orchestration in `services.py` behind a narrow protocol; routes only map HTTP.
-3. Map expected failures to a stable code in `api.py` or `errors.py`; never return raw exceptions.
-4. Add API tests with injected services before implementing the route.
-5. Run `npm run contract:generate --prefix frontend`, then consume generated aliases in
-   `frontend/src/api/types.ts` and add runtime response validation in `client.ts`.
-6. Run both Python schema comparison and `npm run contract:check --prefix frontend`.
+混合检索可以先用全文或向量搜索补充候选实体，再执行有界图遍历；重排器可以根据问题对实体和
+关系打分。无论策略如何变化，最终都应返回一个可检查、可序列化、大小受控的证据子图。
 
-Do not accept arbitrary server paths, callable names, Redis keys, or serialized job payloads
-from a browser. New background tasks need a fixed importable function, bounded primitive input,
-owner-safe locking where required, sanitized result data, and real Valkey integration coverage.
+新的答案策略必须保留两条规则：
 
-Frontend features should keep server state in the API, not a global browser store. Clean up
-polling timers and `AbortController` instances on terminal state and unmount. Add a library only
-when it replaces material domain or infrastructure complexity; P0 intentionally has no router,
-state framework, component kit, or CSS framework.
+- 证据为空时不调用生成模型。
+- 返回来源只能来自本次实际使用的证据。
+
+新增多轮问答时，要区分“对话记忆”和“图谱证据”。历史消息可以帮助理解问题，但不能替代当前
+证据，也不能成为未经验证的事实来源。
+
+## 8. 扩展 Web 与异步任务
+
+HTTP 接口先定义严格的请求、响应和安全错误契约。路由只负责协议映射；耗时工作放入固定任务，
+浏览器不能指定服务器文件路径、可调用函数、队列键或序列化对象。
+
+新增异步任务时需要：
+
+- 有界、可验证的原始参数。
+- 明确的排队、运行、成功和失败状态。
+- 超时、互斥和所有者安全的锁释放。
+- 对外脱敏的结果与错误摘要。
+- 真实队列服务的可选集成测试。
+
+前端应清理轮询计时器和未完成请求，并分别呈现离线、未就绪、运行中、失败和成功状态。
+
+## 9. 完成检查
+
+- 新扩展具有清晰的模块归属，没有跨层读取内部状态。
+- 默认配置和原有调用保持兼容。
+- 单元测试不依赖网络、付费模型或共享数据库。
+- 外部适配器具有显式启用的集成测试。
+- 完整索引或问答流程具有回归测试。
+- 新配置包含默认值、校验、示例和安全说明。
+- 文档说明能力、边界和运行方式，不复制实现代码。
+
+测试命令和质量门见 [测试指南](testing.md)。

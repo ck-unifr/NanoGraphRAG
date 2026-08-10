@@ -1,4 +1,4 @@
-# Testing
+# 🧪 Testing
 
 Install the editable package and development tools:
 
