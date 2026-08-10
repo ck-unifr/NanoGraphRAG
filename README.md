@@ -2,85 +2,138 @@
 
 # 🕸️ NanoGraphRAG
 
-**A tiny and transparent Graph RAG implementation for learning and experimentation.**
+**轻量、透明、可扩展的 Graph RAG 学习与开发基座**
 
-轻量、透明、可扩展的 Graph RAG 学习与研究项目。
-
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Neo4j](https://img.shields.io/badge/Neo4j-Graph_Database-018BFF?logo=neo4j&logoColor=white)](https://neo4j.com/)
-[![Project Status](https://img.shields.io/badge/Status-Early_Development-orange)](#-roadmap)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Tests](https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white)](docs/testing.md)
+[![Neo4j](https://img.shields.io/badge/Neo4j-optional-018BFF?logo=neo4j&logoColor=white)](https://neo4j.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/ck-unifr/NanoGraphRAG?style=flat&logo=github)](https://github.com/ck-unifr/NanoGraphRAG/stargazers)
 
 </div>
 
-> 用尽可能少的代码，理解 Graph RAG 从文档到答案的完整链路。
-
-NanoGraphRAG 聚焦 Graph RAG 的核心机制：**文档解析、知识抽取、图谱构建、子图检索与答案生成**。项目不追求大而全，适合作为原理学习、实验验证和二次开发的轻量基座。
-
-## ✨ 核心特性
-
-- 🪶 **轻量**：保持核心代码紧凑，避免不必要的抽象与依赖。
-- 🔍 **透明**：抽取、检索和生成流程清晰可读，Prompt 集中管理。
-- 🧩 **模块化**：数据接入、知识抽取、图谱存储和问答生成相互解耦。
-- 🕸️ **图原生**：基于 Neo4j 与 Cypher 完成知识存储和子图检索。
-
-## 🔄 核心流程
+NanoGraphRAG 实现从数据采集到图谱问答的完整最小链路：文档加载、文本分块、
+GLM 结构化知识抽取、图谱持久化、子图检索和有依据的答案生成。核心包没有必需的
+第三方运行时依赖；外部服务通过小型协议隔离，适合学习、实验和二次开发。
 
 ```text
-📄 文档 → ✂️ 文本分块 → 🧠 实体与关系抽取 → 🕸️ 知识图谱 → 🔎 子图检索 → 💬 答案生成
+网页 / YouTube / CSV
+        ↓
+Document → TextChunk → Entity + Relationship
+        ↓
+内存 / JSON / Neo4j → GraphContext → Answer
 ```
 
-## 📂 项目结构
+## ✨ 特性
 
-```text
-NanoGraphRAG/
-├── data/
-│   ├── input/                       # 原始文档（不提交仓库）
-│   └── output/                      # 中间结果（不提交仓库）
-├── scripts/
-│   ├── build_graph.py               # 构建图谱入口
-│   └── ask_question.py              # 检索问答入口
-├── src/nanographrag/
-│   ├── ingestion/                    # 文档加载与文本分块
-│   ├── extraction/                   # 实体与关系抽取
-│   ├── graph/
-│   │   ├── store.py                 # 图存储抽象
-│   │   └── neo4j_store.py           # Neo4j 适配器
-│   ├── rag/                          # 图检索与答案生成
-│   ├── config.py                     # 配置管理
-│   ├── models.py                     # 共享领域模型
-│   └── pipeline.py                   # 流程编排
-├── tests/
-│   ├── unit/                         # 无外部依赖的单元测试
-│   └── integration/                  # Neo4j、LLM 集成测试
-├── .env.example                      # 环境变量示例
-├── pyproject.toml                    # 依赖与工具配置
-└── README.md
-```
+- **完整链路**：采集、清洗、抽取、存储、检索和生成均有可运行实现。
+- **轻量默认值**：JSON 图存储无需部署数据库，写入采用原子文件替换。
+- **模块解耦**：Loader、Splitter、Extractor、GraphStore、Retriever 和 Generator 可独立替换。
+- **可靠边界**：稳定 ID、关系完整性校验、参数化 Cypher、有限重试和有界检索。
+- **TDD 测试**：外部服务均使用注入式替身，默认测试不联网、不调用付费 API。
+- **GLM 分工**：`glm-4.7-flash` 负责抽取，`glm-4.7` 负责最终回答。
 
-`scripts` 仅负责启动流程，业务逻辑保留在包内；外部服务集中在适配器中，单元测试可使用替代实现，集成测试单独验证 Neo4j 与 LLM。
+## 🚀 快速开始
 
-## 🧪 开发与测试
+要求 Python 3.10 或更高版本。
 
 ```bash
-python -m pip install -e ".[dev,notebook]"
-pytest
-jupyter notebook notebooks
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+cp .env.example .env
 ```
 
-## 🚧 Roadmap
+在 `.env` 中至少填写：
 
-- [ ] 文档加载与文本分块
-- [ ] 实体和关系结构化抽取
-- [ ] Neo4j 图谱构建
-- [ ] 子图检索与答案生成
-- [ ] 命令行运行脚本与示例数据
+```dotenv
+GLM_API_KEY=your-key
+EXTRACTION_MODEL=glm-4.7-flash
+QUERY_MODEL=glm-4.7
+GRAPH_BACKEND=json
+```
 
-## 🤝 参与贡献
+使用仓库内的小型示例构图并提问：
 
-欢迎通过 [Issue](https://github.com/ck-unifr/NanoGraphRAG/issues) 提交建议，或通过 Pull Request 参与改进。
+```bash
+nanographrag-build --input examples/ai_copyright_sample.csv
+nanographrag-ask "人工智能训练数据涉及哪些版权关系？"
+```
+
+默认图谱写入 `data/output/graph.json`。构图和问答会调用 GLM API；先使用示例和较小
+的 `MAX_ARTICLES` 检查密钥、模型权限与账户额度。
+
+## 🔎 采集数据
+
+安装可选采集依赖并配置 `SERPAPI_KEY`：
+
+```bash
+python -m pip install -e ".[collection]"
+nanographrag-collect \
+  --query "AI intellectual property" \
+  --query "copyright Generative AI"
+nanographrag-build
+```
+
+采集结果写入 `data/output/ai_copyright_dataset.csv`。每个 URL 都保留状态；加载器只会
+使用 `success`/`ok`、正文非空且 URL 不重复的记录。
+
+## 🗄️ 使用 Neo4j
+
+```bash
+python -m pip install -e ".[neo4j]"
+```
+
+将 `.env` 的 `GRAPH_BACKEND` 改为 `neo4j`，并配置 `NEO4J_URI`、
+`NEO4J_USERNAME`、`NEO4J_PASSWORD` 和 `NEO4J_DATABASE`。CLI 无需其他修改；
+写入使用参数化 Cypher，并按抽取片段执行事务。
+
+## 🧪 测试与质量检查
+
+```bash
+pytest
+pytest --cov=nanographrag --cov-report=term-missing
+ruff check src tests scripts
+ruff format --check src tests scripts
+mypy src/nanographrag
+```
+
+默认套件为离线单元测试。需要真实 GLM 或 Neo4j 的集成测试必须显式启用，详见
+[测试指南](docs/testing.md)。
+
+## ⚙️ 常用配置
+
+| 变量 | 默认值 | 用途 |
+|---|---:|---|
+| `EXTRACTION_MODEL` | `glm-4.7-flash` | 实体、关系和查询实体抽取 |
+| `QUERY_MODEL` | `glm-4.7` | 最终答案生成 |
+| `GRAPH_BACKEND` | `json` | `memory`、`json` 或 `neo4j` |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1200` / `200` | 字符分块窗口 |
+| `MAX_WORKERS` | `4` | 抽取并发数 |
+| `RETRIEVAL_DEPTH` | `1` | 子图扩展深度 |
+| `MAX_CONTEXT_ENTITIES` | `50` | 单次回答的实体上限 |
+
+完整变量和说明见 [.env.example](.env.example)。进程环境变量优先于 `.env`。
+
+## 📂 结构
+
+```text
+src/nanographrag/
+├── collection.py          # 搜索、正文/字幕提取与 CSV 导出
+├── ingestion/             # CSV/文本加载与分块
+├── extraction/            # 本体、Prompt 与结构化抽取
+├── graph/                 # 内存、JSON、Neo4j 图存储
+├── rag/                   # 查询实体分析、子图检索与答案生成
+├── models.py              # 框架无关的领域模型
+├── llm.py                 # OpenAI 兼容 GLM 客户端
+├── pipeline.py            # 构图与问答流程编排
+├── application.py         # 适配器组合工厂
+└── cli.py                 # 命令行入口
+```
+
+两个 notebook 保留为可逐步学习的实验实现，生产模块与其数据契约和领域本体一致。
+设计边界见[架构文档](docs/architecture.md)，自定义数据源、模型、图存储或检索方式见
+[扩展指南](docs/extending.md)。
 
 ## 📄 License
 
-本项目基于 [MIT License](LICENSE) 开源。
+[MIT](LICENSE)
