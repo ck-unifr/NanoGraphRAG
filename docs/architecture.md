@@ -19,9 +19,12 @@ Search -> clean CSV -> Document -> TextChunk -> ExtractionResult
 | `pipeline.py` | Orchestrate modules and define batch failure rules | No direct external I/O |
 | `application.py` | Select concrete adapters from configuration | Adapter construction |
 | `cli.py` | Parse arguments and present results | Terminal |
+| `web/` | Map HTTP and RQ transports to existing use cases | FastAPI, Valkey/RQ |
+| `frontend/` | Render question, graph, readiness, and build states | Same-origin HTTP only |
+| `docker/`, `compose.yaml` | Package and connect four least-privilege services | Docker runtime |
 
-Business modules depend on small `Protocol` contracts. Concrete HTTP and database
-clients are created only in `application.py` or the CLI composition boundary.
+Business modules depend on small `Protocol` contracts. Concrete HTTP, database, and
+queue clients are created only in `application.py`, `cli.py`, or `web/dependencies.py`.
 
 ## Domain invariants
 
@@ -43,6 +46,30 @@ Graph construction extracts every chunk before writing. With the default partial
 mode, successful chunks are committed and failures are returned in `BuildReport`.
 If all chunks fail, strict mode is enabled, or extraction succeeds without any
 entities, no graph fragment is written and a specific exception is raised.
+
+## Web request boundaries
+
+Nginx is the only published service. It serves immutable Vite assets and proxies
+same-origin `/api/` requests to one Uvicorn process. FastAPI validates strict
+Pydantic schemas, attaches a request ID, and maps expected failures to a stable
+error envelope. Synchronous question answering runs through a bounded AnyIO thread
+bridge; capacity exhaustion fails immediately rather than creating an unbounded queue.
+
+Graph builds are fixed RQ jobs, never user-selected functions or paths. The API
+acquires an owner-token Valkey lock before enqueueing. One worker listens only to
+`graph-build` with `JSONSerializer`; terminal status releases only the matching lock.
+If the worker dies, the lock TTL provides eventual recovery.
+
+For JSON, the worker builds an unpredictable same-directory staging graph, validates
+it, flushes it, and publishes with `os.replace`. A failed build deletes staging and
+preserves the previous target bytes. API requests create a fresh store so a published
+snapshot becomes visible without restarting the process. Neo4j retains transactional
+upsert semantics. The Web stack rejects `memory` because API and worker are separate
+processes.
+
+The committed `frontend/openapi.json` must equal FastAPI's generated schema.
+`openapi-typescript` derives frontend declarations, while the runtime client still
+validates untrusted JSON before returning typed values.
 
 ## Storage choices
 

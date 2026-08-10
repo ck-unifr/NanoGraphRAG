@@ -8,6 +8,7 @@ import pytest
 
 from nanographrag.graph.store import InMemoryGraphStore
 from nanographrag.ingestion.splitter import SlidingWindowTextSplitter
+from nanographrag.llm import TransientLLMError
 from nanographrag.models import (
     Answer,
     Document,
@@ -22,6 +23,7 @@ from nanographrag.pipeline import (
     GraphBuildError,
     GraphBuildPipeline,
     QuestionAnsweringPipeline,
+    TransientGraphBuildError,
 )
 
 
@@ -102,6 +104,23 @@ def test_build_pipeline_reports_all_extraction_failures() -> None:
     pipeline = _pipeline([Document(text="FAIL"), Document(text="FAIL AGAIN")])
 
     with pytest.raises(GraphBuildError, match="2/2"):
+        pipeline.run()
+
+
+def test_build_pipeline_preserves_retryable_all_chunk_failure() -> None:
+    class TransientExtractor:
+        def extract(self, chunk: TextChunk) -> ExtractionResult:
+            del chunk
+            raise TransientLLMError("provider unavailable")
+
+    pipeline = GraphBuildPipeline(
+        loader=StaticLoader([Document(text="first"), Document(text="second")]),
+        splitter=SlidingWindowTextSplitter(chunk_size=100, chunk_overlap=0),
+        extractor=TransientExtractor(),
+        graph_store=InMemoryGraphStore(),
+    )
+
+    with pytest.raises(TransientGraphBuildError, match="2/2"):
         pipeline.run()
 
 

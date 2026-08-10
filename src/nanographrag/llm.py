@@ -23,6 +23,10 @@ class TransientLLMError(LLMError):
     """A retryable rate-limit, server, or network failure."""
 
 
+class LLMTimeoutError(TransientLLMError):
+    """The model endpoint did not respond within the configured deadline."""
+
+
 class CompletionClient(Protocol):
     def complete(
         self,
@@ -73,7 +77,13 @@ class UrllibTransport:
                 TransientLLMError if error.code == 429 or error.code >= 500 else LLMError
             )
             raise exception_type(f"model request failed: {message}") from error
-        except (urllib_error.URLError, TimeoutError, OSError) as error:
+        except TimeoutError as error:
+            raise LLMTimeoutError(f"model request timed out: {error}") from error
+        except urllib_error.URLError as error:
+            if isinstance(error.reason, TimeoutError):
+                raise LLMTimeoutError(f"model request timed out: {error.reason}") from error
+            raise TransientLLMError(f"model request failed: {error}") from error
+        except OSError as error:
             raise TransientLLMError(f"model request failed: {error}") from error
 
         try:

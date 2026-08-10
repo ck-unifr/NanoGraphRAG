@@ -13,6 +13,7 @@ import pytest
 from nanographrag import llm
 from nanographrag.llm import (
     LLMError,
+    LLMTimeoutError,
     OpenAICompatibleClient,
     TransientLLMError,
     UrllibTransport,
@@ -195,6 +196,19 @@ def test_urllib_transport_classifies_network_error(
     monkeypatch.setattr(llm.urllib_request, "urlopen", urlopen)
 
     with pytest.raises(TransientLLMError, match="offline"):
+        UrllibTransport().post_json("https://example.test", {}, {}, 1)
+
+
+def test_urllib_transport_classifies_timeout_separately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def urlopen(request, timeout):
+        del request, timeout
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(llm.urllib_request, "urlopen", urlopen)
+
+    with pytest.raises(LLMTimeoutError, match="timed out"):
         UrllibTransport().post_json("https://example.test", {}, {}, 1)
 
 

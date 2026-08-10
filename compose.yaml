@@ -1,0 +1,182 @@
+name: nanographrag
+
+x-backend-environment: &backend-environment
+  GLM_API_KEY: "${GLM_API_KEY:-}"
+  GLM_API_BASE: "${GLM_API_BASE:-https://open.bigmodel.cn/api/paas/v4/}"
+  EXTRACTION_MODEL: "${EXTRACTION_MODEL:-glm-4.7-flash}"
+  QUERY_MODEL: "${QUERY_MODEL:-glm-4.7}"
+  LLM_TIMEOUT_SECONDS: "${LLM_TIMEOUT_SECONDS:-60}"
+  LLM_MAX_RETRIES: "${LLM_MAX_RETRIES:-2}"
+  MAX_ARTICLES: "${MAX_ARTICLES:-50}"
+  CHUNK_SIZE: "${CHUNK_SIZE:-1200}"
+  CHUNK_OVERLAP: "${CHUNK_OVERLAP:-200}"
+  MAX_RELATIONSHIPS_PER_CHUNK: "${MAX_RELATIONSHIPS_PER_CHUNK:-20}"
+  MAX_WORKERS: "${MAX_WORKERS:-4}"
+  GRAPH_BACKEND: "${GRAPH_BACKEND:-json}"
+  GRAPH_FILE: "${GRAPH_FILE:-data/output/graph.json}"
+  RETRIEVAL_DEPTH: "${RETRIEVAL_DEPTH:-1}"
+  TOP_K_ENTITIES: "${TOP_K_ENTITIES:-5}"
+  MAX_CONTEXT_ENTITIES: "${MAX_CONTEXT_ENTITIES:-50}"
+  NEO4J_URI: "${NEO4J_URI:-bolt://host.docker.internal:7687}"
+  NEO4J_USERNAME: "${NEO4J_USERNAME:-neo4j}"
+  NEO4J_PASSWORD: "${NEO4J_PASSWORD:-}"
+  NEO4J_DATABASE: "${NEO4J_DATABASE:-neo4j}"
+  WEB_BUILD_INPUT: "${WEB_BUILD_INPUT:-data/output/ai_copyright_dataset.csv}"
+  WEB_QUESTION_MAX_LENGTH: "${WEB_QUESTION_MAX_LENGTH:-2000}"
+  WEB_QUESTION_CONCURRENCY: "${WEB_QUESTION_CONCURRENCY:-2}"
+  WEB_QUESTION_TIMEOUT_SECONDS: "${WEB_QUESTION_TIMEOUT_SECONDS:-420}"
+  WEB_LOG_LEVEL: "${WEB_LOG_LEVEL:-INFO}"
+  QUEUE_URL: "redis://queue:6379/0"
+  BUILD_JOB_TIMEOUT_SECONDS: "${BUILD_JOB_TIMEOUT_SECONDS:-3600}"
+  BUILD_JOB_RESULT_TTL_SECONDS: "${BUILD_JOB_RESULT_TTL_SECONDS:-86400}"
+  BUILD_LOCK_TTL_SECONDS: "${BUILD_LOCK_TTL_SECONDS:-3660}"
+  BUILD_JOB_MAX_RETRIES: "${BUILD_JOB_MAX_RETRIES:-0}"
+
+x-backend-security: &backend-security
+  read_only: true
+  init: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+
+services:
+  web:
+    image: nanographrag-web:local
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m,uid=101,gid=101,mode=1770
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    pids_limit: 100
+    networks:
+      - app
+
+  api:
+    <<: *backend-security
+    image: nanographrag-backend:local
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment: *backend-environment
+    depends_on:
+      queue:
+        condition: service_started
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    expose:
+      - "8000"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=10001,gid=10001,mode=1770
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=2).read()
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 6
+    stop_grace_period: 15s
+    pids_limit: 128
+    networks:
+      - app
+
+  worker:
+    <<: *backend-security
+    image: nanographrag-backend:local
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    command:
+      - nanographrag-worker
+    environment: *backend-environment
+    depends_on:
+      queue:
+        condition: service_healthy
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=1770
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import os; from redis import Redis; client=Redis.from_url(os.environ['QUEUE_URL']); ok=client.ping(); client.close(); raise SystemExit(0 if ok else 1)
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 4
+    stop_grace_period: 30s
+    pids_limit: 256
+    networks:
+      - app
+
+  queue:
+    image: valkey/valkey:9.0.5-alpine3.24@sha256:0cb61366757e2bcd26500b4e8bb63cbd7117610e3e4f05aacb3c812511da7632
+    user: "999:1000"
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - "60"
+      - "1"
+      - --loglevel
+      - notice
+    expose:
+      - "6379"
+    volumes:
+      - queue-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - valkey-cli
+        - ping
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    stop_grace_period: 10s
+    pids_limit: 100
+    networks:
+      - app
+
+networks:
+  app:
+    driver: bridge
+
+volumes:
+  queue-data:

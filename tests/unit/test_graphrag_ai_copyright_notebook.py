@@ -26,6 +26,38 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NOTEBOOK_FILE = PROJECT_ROOT / "notebooks" / "graphrag_ai_copyright.ipynb"
 
 
+def test_notebook_starts_with_complete_graphrag_learning_guide() -> None:
+    """首个代码单元前应完整说明架构、构图流程和查询时序。"""
+    notebook = json.loads(NOTEBOOK_FILE.read_text(encoding="utf-8"))
+    cells = notebook["cells"]
+    first_code_index = next(
+        index for index, cell in enumerate(cells) if cell["cell_type"] == "code"
+    )
+    introduction = "\n".join(
+        "".join(cell["source"])
+        for cell in cells[:first_code_index]
+        if cell["cell_type"] == "markdown"
+    )
+
+    assert first_code_index >= 5
+    assert "## Graph RAG 问答方法" in introduction
+    assert "### 系统结构图" in introduction
+    assert "### 构图流程图" in introduction
+    assert "### 问答时序图" in introduction
+    assert introduction.count("```mermaid") == 3
+    assert "flowchart TB" in introduction
+    assert "flowchart TD" in introduction
+    assert "sequenceDiagram" in introduction
+    for component in (
+        "PropertyGraphIndex",
+        "GraphRAGExtractor",
+        "hierarchical_leiden",
+        "GraphRAGStore",
+        "GraphRAGQueryEngine",
+    ):
+        assert component in introduction
+
+
 def _load_cells() -> dict[str, str]:
     """按单元标识读取笔记本代码。"""
     notebook = json.loads(NOTEBOOK_FILE.read_text(encoding="utf-8"))

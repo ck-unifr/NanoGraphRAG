@@ -10,6 +10,7 @@ from nanographrag.extraction.extractor import KnowledgeExtractor
 from nanographrag.graph.store import GraphStore
 from nanographrag.ingestion.loader import DocumentLoader
 from nanographrag.ingestion.splitter import TextSplitter
+from nanographrag.llm import TransientLLMError
 from nanographrag.models import Answer, ExtractionResult, TextChunk
 from nanographrag.rag.generator import AnswerGenerator
 from nanographrag.rag.retriever import Retriever
@@ -23,6 +24,10 @@ class EmptyKnowledgeGraphError(GraphBuildError):
     """Extraction succeeded but returned no entities."""
 
 
+class TransientGraphBuildError(GraphBuildError):
+    """Every failed extraction was caused by a retryable model failure."""
+
+
 @dataclass(frozen=True)
 class BuildReport:
     """Observable build outcome suitable for CLI output and monitoring."""
@@ -34,6 +39,13 @@ class BuildReport:
     entity_count: int
     relationship_count: int
     failures: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ExtractionOutcome:
+    result: ExtractionResult | None = None
+    failure: str | None = None
+    retryable: bool = False
 
 
 class GraphBuildPipeline:
@@ -58,15 +70,16 @@ class GraphBuildPipeline:
         self.max_workers = max_workers
         self.allow_partial = allow_partial
 
-    def _extract_one(self, chunk: TextChunk) -> tuple[ExtractionResult | None, str | None]:
+    def _extract_one(self, chunk: TextChunk) -> _ExtractionOutcome:
         try:
-            return self.extractor.extract(chunk), None
+            return _ExtractionOutcome(result=self.extractor.extract(chunk))
         except Exception as error:  # A chunk is the pipeline's failure-isolation unit.
-            return None, f"{chunk.id}: {type(error).__name__}: {error}"
+            return _ExtractionOutcome(
+                failure=f"{chunk.id}: {type(error).__name__}: {error}",
+                retryable=isinstance(error, TransientLLMError),
+            )
 
-    def _extract_all(
-        self, chunks: Sequence[TextChunk]
-    ) -> list[tuple[ExtractionResult | None, str | None]]:
+    def _extract_all(self, chunks: Sequence[TextChunk]) -> list[_ExtractionOutcome]:
         if self.max_workers == 1:
             return [self._extract_one(chunk) for chunk in chunks]
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
@@ -81,10 +94,15 @@ class GraphBuildPipeline:
             raise GraphBuildError("no text chunks were produced from the documents")
 
         outcomes = self._extract_all(chunks)
-        results = [result for result, _ in outcomes if result is not None]
-        failures = tuple(failure for _, failure in outcomes if failure is not None)
+        results = [outcome.result for outcome in outcomes if outcome.result is not None]
+        failures = tuple(outcome.failure for outcome in outcomes if outcome.failure is not None)
         if failures and (not results or not self.allow_partial):
-            raise GraphBuildError(
+            failure_type = (
+                TransientGraphBuildError
+                if all(outcome.retryable for outcome in outcomes if outcome.failure is not None)
+                else GraphBuildError
+            )
+            raise failure_type(
                 f"knowledge extraction failed ({len(failures)}/{len(chunks)}); "
                 f"first error: {failures[0]}"
             )

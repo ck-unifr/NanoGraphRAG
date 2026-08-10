@@ -83,3 +83,24 @@ keeping storage and ingestion unchanged.
 Define and parse a typed field in `config.py`, document it in `.env.example`, and
 pass it from the CLI or application factory into the owning module. Avoid reading
 environment variables inside business logic; this is what makes unit tests isolated.
+
+## Extend the Web API
+
+Keep transport changes in `nanographrag.web`:
+
+1. Add a strict request/response model in `schemas.py`.
+2. Put orchestration in `services.py` behind a narrow protocol; routes only map HTTP.
+3. Map expected failures to a stable code in `api.py` or `errors.py`; never return raw exceptions.
+4. Add API tests with injected services before implementing the route.
+5. Run `npm run contract:generate --prefix frontend`, then consume generated aliases in
+   `frontend/src/api/types.ts` and add runtime response validation in `client.ts`.
+6. Run both Python schema comparison and `npm run contract:check --prefix frontend`.
+
+Do not accept arbitrary server paths, callable names, Redis keys, or serialized job payloads
+from a browser. New background tasks need a fixed importable function, bounded primitive input,
+owner-safe locking where required, sanitized result data, and real Valkey integration coverage.
+
+Frontend features should keep server state in the API, not a global browser store. Clean up
+polling timers and `AbortController` instances on terminal state and unmount. Add a library only
+when it replaces material domain or infrastructure complexity; P0 intentionally has no router,
+state framework, component kit, or CSS framework.
